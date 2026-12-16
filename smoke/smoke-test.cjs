@@ -147,7 +147,10 @@ function bootBundle(opts) {
 //   withSessionStatus— 0.1.6+/0.2 host: uiSession.sessionStatus only, and the
 //                      sessions service has no open() (navigation moved to
 //                      uiWorkspace.openSession, offered by withWorkspace)
-function buildHost({ withUiSession, withSessionStatus, withWorkspace }) {
+//   withSplitStatus  — 0.3.0 host: the table moved out of ui-session into its
+//                      own client plugin and is the `uiSession.sessionStatus`
+//                      service; uiSession itself only carries the pending map
+function buildHost({ withUiSession, withSessionStatus, withSplitStatus, withWorkspace, freshStatusProxy }) {
   const listeners = { list: [], face: [], uiPending: [], status: [] };
   let listState = { ids: [], byId: {}, current: 's1', phase: 'ready' };
   let faceSnap = { sessionId: 's1', running: false, pending: [], nodes: [], partial: null };
@@ -169,7 +172,7 @@ function buildHost({ withUiSession, withSessionStatus, withWorkspace }) {
     }),
   };
   // 0.1.6+ removed sessions.open(id); only the pre-0.1.6 generation has it.
-  if (!withSessionStatus) sessionsFake.open = (id) => { opened.push(id); };
+  if (!withSessionStatus && !withSplitStatus) sessionsFake.open = (id) => { opened.push(id); };
 
   const ctx = {
     sessions: sessionsFake,
@@ -191,6 +194,29 @@ function buildHost({ withUiSession, withSessionStatus, withWorkspace }) {
         subscribe: (fn) => { listeners.status.push(fn); return () => { listeners.status = listeners.status.filter((f) => f !== fn); }; },
       },
     };
+  }
+  if (withSplitStatus) {
+    // 0.3.0 shape: ui-session keeps pendingInteractions, the status table is a
+    // sibling service registered under the dotted name. Reading it off the
+    // uiSession instance would throw without an inject entry, so the plugin
+    // has to ask the registry (ctx.get) for it.
+    //
+    // `freshStatusProxy` models a detail of real cordis 4: `ctx.get(name)`
+    // returns a fresh traceable proxy on every call, so the same service never
+    // compares equal by identity.
+    const makeStatusService = () => ({
+      getSnapshot: () => statusSnapshot,
+      subscribe: (fn) => { listeners.status.push(fn); return () => { listeners.status = listeners.status.filter((f) => f !== fn); }; },
+    });
+    const statusService = makeStatusService();
+    ctx.uiSession = {
+      pendingInteractions: {
+        getSnapshot: () => uiSnapshot,
+        subscribe: (fn) => { listeners.uiPending.push(fn); return () => { listeners.uiPending = listeners.uiPending.filter((f) => f !== fn); }; },
+      },
+    };
+    ctx['uiSession.sessionStatus'] = statusService;
+    ctx.get = (name) => (name === 'uiSession.sessionStatus' ? (freshStatusProxy ? makeStatusService() : statusService) : undefined);
   }
   if (withWorkspace) {
     ctx.uiWorkspace = { openSession: (id) => { opened.push(id); } };
@@ -2189,8 +2215,8 @@ async function macHelperDiagnostics() {
   await sleep(40); // the settings page probes once on mount
   const text = boot.renderNow();
   assert(text.indexOf('macOS 通知助手') !== -1, 'the helper row renders on the desktop, got ' + text);
-  assert(text.indexOf('未编译（bash macos/build.sh）') !== -1,
-    'the row says the helper is not built, got ' + text);
+  assert(text.indexOf('助手缺失（bash macos/build.sh）') !== -1,
+    'the row says the helper is missing, got ' + text);
   assert(boot.debugNow().macNativeLast === null, 'a missing helper has no last run to show');
 
   const button = boot.find((n) => n.props && typeof n.props.onClick === 'function'
@@ -2201,7 +2227,7 @@ async function macHelperDiagnostics() {
   await sleep(40);
   assert(state.gets > getsBefore, 'pressing the button re-probes the host, got ' + state.gets);
   const refused = boot.renderNow();
-  assert(refused.indexOf('没找到 macOS 助手') !== -1,
+  assert(refused.indexOf('没找到 macOS 通知助手') !== -1,
     'the button names the missing helper instead of a generic failure, got ' + refused);
   assert(refused.indexOf('已发送测试提醒') === -1, 'no "sent" verdict survives a missing helper');
 
@@ -3904,9 +3930,11 @@ async function hostBridgeLease() {
   // The host's fallback pushes only while this page is away, but it pushes to
   // the same endpoints these switches govern: 「转发外部通知」 off has to silence
   // it too, or closing the tab would deliver the alert the user just switched
-  // off. The muted-session list rides along for the same reason.
-  assert(Object.keys(hb0).sort().join(',') === 'alive,external,language,muted',
-    'the beat body is exactly {alive, external, language, muted}, got ' + Object.keys(hb0).sort().join(','));
+  // off. The muted-session list and the reply-finished policy ride along for
+  // the same reason.
+  assert(Object.keys(hb0).sort().join(',') === 'alive,donePolicy,external,language,muted',
+    'the beat body is exactly {alive, donePolicy, external, language, muted}, got ' + Object.keys(hb0).sort().join(','));
+  assert(hb0.donePolicy === 'background', 'the beat reports the default reply-finished policy, got ' + hb0.donePolicy);
   assert(JSON.stringify(hb0.external) === JSON.stringify({ enabled: false, attention: true, done: true }),
     'the beat reports the default forward switches (master off, both kinds on), got ' + JSON.stringify(hb0.external));
   assert(Array.isArray(hb0.muted) && hb0.muted.length === 0,
@@ -3944,8 +3972,8 @@ async function hostBridgeLease() {
   assert(aliveBeats(yes.calls).length === 4, 'the beat keeps its pace after the first, got ' + aliveBeats(yes.calls).length);
   assert(hb1.language === 'en', 'a pinned language reaches the host on the next beat, got ' + hb1.language);
   // Flipping every external-forward setting must not add or remove a field.
-  assert(Object.keys(hb1).sort().join(',') === 'alive,external,language,muted',
-    'the beat body stays {alive, external, language, muted} after the forward toggles change, got ' + Object.keys(hb1).sort().join(','));
+  assert(Object.keys(hb1).sort().join(',') === 'alive,donePolicy,external,language,muted',
+    'the beat body stays {alive, donePolicy, external, language, muted} after the forward toggles change, got ' + Object.keys(hb1).sort().join(','));
 
   // 2b) muting a session reaches the host on the next beat without waiting for
   //     the interval: the host filters its alerts on the last list it heard, so a
@@ -3959,6 +3987,15 @@ async function hostBridgeLease() {
     'the beat carries the pruned mute list, got ' + JSON.stringify(hbMute.muted));
   yes.api.setConfig({ mutedSessions: [] });
   await flush();
+
+  // 2d) the reply-finished policy reaches the host at once: "never" has to be
+  //     known before the tab closes, or the host fallback would keep alerting
+  //     on turn/end against the user's own setting.
+  yes.api.setConfig({ donePolicy: 'never' });
+  await flush();
+  const hbNever = JSON.parse(aliveBeats(yes.calls)[aliveBeats(yes.calls).length - 1].body);
+  assert(hbNever.donePolicy === 'never',
+    'a reply-finished policy change beats at once, got ' + hbNever.donePolicy);
   const hbUnmute = JSON.parse(aliveBeats(yes.calls)[aliveBeats(yes.calls).length - 1].body);
   assert(JSON.stringify(hbUnmute.muted) === '[]', 'unmuting clears the list on the next beat, got ' + JSON.stringify(hbUnmute.muted));
 
@@ -4106,8 +4143,9 @@ async function hostBridgeLease() {
   // that decide whether the host may push at all — otherwise the fallback would
   // use the answer from up to a beat ago, and "switch off, close the tab" would
   // still deliver one last alert.
-  assert(Object.keys(rel).sort().join(',') === 'alive,external,language',
-    'the release body is exactly {alive, external, language}, got ' + Object.keys(rel).sort().join(','));
+  assert(Object.keys(rel).sort().join(',') === 'alive,donePolicy,external,language',
+    'the release body is exactly {alive, donePolicy, external, language}, got ' + Object.keys(rel).sort().join(','));
+  assert(rel.donePolicy === bye.api.debug().donePolicy, 'the release carries the reply-finished policy, got ' + JSON.stringify(rel));
   assert(typeof rel.external === 'object' && rel.external !== null && typeof rel.external.enabled === 'boolean',
     'the release reports the forward switches, got ' + JSON.stringify(rel.external));
   assert(typeof bye.api.debug().hostBridge.lastBeaconAt === 'string', 'debug() timestamps the release');
@@ -4180,7 +4218,7 @@ async function hostBridgeLease() {
   for (const c of [...relayOnly.host.cleanups]) c();
   for (const c of [...denied.host.cleanups]) c();
   for (const c of [...deniedBare.host.cleanups]) c();
-  console.log('host bridge lease OK: probe-gated heartbeat, leaseMs/3 pace, {alive,language,muted} body, keepalive release, hidden-page deferral, 404/501/204 = unavailable vs 5xx/403/non-JSON = error with a named reason, relay survives a disabled fallback, bfcache restore re-probes');
+  console.log('host bridge lease OK: probe-gated heartbeat, leaseMs/3 pace, {alive,donePolicy,external,language,muted} body, keepalive release, hidden-page deferral, 404/501/204 = unavailable vs 5xx/403/non-JSON = error with a named reason, relay survives a disabled fallback, bfcache restore re-probes');
 }
 
 // ── 设置页：宿主侧兜底 / 同源中继状态行 ─────────────────────────────
@@ -4473,6 +4511,23 @@ function settingsAlertSetup() {
 
   base.press('审批通知上直接裁决');
   assert(base.configNow().quickActions === false, 'the quick-decision switch persisted');
+
+  // "reply finished" offers a fourth choice, "never", and the selection sticks.
+  const dsel = base.find((n) => n.type === 'select' && n.props && n.props['aria-label'] === '「回复完成」什么时候提醒');
+  assert(dsel, 'the reply-finished policy picker rendered');
+  const dvals = [];
+  base.walk(dsel, (n) => { if (n.type === 'option') dvals.push(n.props.value); });
+  assert(JSON.stringify(dvals) === JSON.stringify(['background', 'smart', 'always', 'never']),
+    'the picker lists background / smart / always / never (got ' + JSON.stringify(dvals) + ')');
+  const neverOpt = base.find((n) => n.type === 'option' && n.props && n.props.value === 'never');
+  assert(neverOpt && collectText(neverOpt).join('') === '从不提醒',
+    'the never option is labelled 从不提醒 (got ' + (neverOpt && collectText(neverOpt).join('')) + ')');
+  dsel.props.onChange({ currentTarget: { value: 'never' } });
+  base.renderNow();
+  assert(base.configNow().donePolicy === 'never', 'choosing never persisted, got ' + base.configNow().donePolicy);
+  assert(base.apiNow().debug().donePolicy === 'never', 'debug() reports the never policy');
+  const dsel2 = base.find((n) => n.type === 'select' && n.props && n.props['aria-label'] === '「回复完成」什么时候提醒');
+  assert(dsel2 && dsel2.props.value === 'never', 'the picker shows never after choosing it');
   base.cleanup();
 
   // A config written by 1.10.x still renders: the channel keys mean nothing now
@@ -4657,7 +4712,17 @@ async function donePolicyScopes() {
   events.length = 0;
   await finishCurrent();
   assert(events.filter((e) => e.kind === 'done').length === 1, 'always: even the conversation on screen alerts');
-  console.log('done-policy OK: background / smart / always behave as advertised');
+
+  // "never" stays quiet even when the user has left the page, where "background"
+  // would alert for any finish.
+  win.__dshNotifyMe.setConfig({ donePolicy: 'never' });
+  b.doc.hidden = true;
+  b.doc.visibilityState = 'hidden';
+  b.fireVisibility();
+  events.length = 0;
+  await finishOther();
+  assert(events.filter((e) => e.kind === 'done').length === 0, 'never: reply-finished stays silent even while away');
+  console.log('done-policy OK: background / smart / always / never behave as advertised');
 }
 
 // Whether a toast clears itself, and whether that depends on being present.
@@ -5850,10 +5915,110 @@ async function approvalBodyWhenButtonsImpossible() {
   console.log('buttonless-hint OK: constructor/worker approvals say how to act, the button path stays clean');
 }
 
+// DSH 0.3.0 moved the status table out of `dsh-client-ui-session` into its own
+// client plugin. uiSession no longer owns `sessionStatus`; the table is the
+// `uiSession.sessionStatus` service, readable only through the registry
+// (declaring it in `inject` would hard-gate the whole bundle on one sibling
+// entry — issue #44). Falling back to pendingInteractions there would leave the
+// approval channel working while "回复完成" went silently dead.
+async function splitStatusHost() {
+  console.log('\n— 0.3.0 host (status table split into the uiSession.sessionStatus service) —');
+  const b = bootBundle();
+  const host = buildHost({ withSplitStatus: true, withWorkspace: true });
+  const { mod, win, doc, events, getTitle } = b;
+  const cur = { running: true, displayTitle: '当前会话', retainedBy: { mainView: 1 } };
+  const bg = { running: true, displayTitle: '后台任务', retainedBy: {} };
+
+  mod.apply(host.ctx);
+  win.__dshNotifyMe.onEvent = (kind, payload) => events.push({ kind, ...payload });
+  const bound = win.__dshNotifyMe.debug();
+  assert(bound.uiSession === 'bound', 'watcher bound through the dotted service, got ' + JSON.stringify(bound));
+  assert(bound.uiSessionSource === 'sessionStatus',
+    'the split table is still read as sessionStatus, got ' + bound.uiSessionSource);
+  assert(host.listeners.status.length === 1, 'the split status table is subscribed');
+
+  host.setList({ ids: ['s1', 's2'], byId: { s1: cur, s2: bg }, phase: 'ready' });
+  host.notifyList();
+  doc.hidden = true; doc.visibilityState = 'hidden';
+
+  // 1) an approval still surfaces through the split table
+  host.setStatus(new Map([['s1', statusRow(approval('approval:300'))]]));
+  host.notifyStatus();
+  const att = events.filter((e) => e.kind === 'attention');
+  assert(att.length === 1 && att[0].title === 'DSH · 审批请求',
+    'approval over the split table, got ' + JSON.stringify(att));
+
+  // 2) the level flag rides the same rows: without it the done channel goes dark.
+  //    The 300 ms "same-tick attention owns the moment" gate is real behaviour,
+  //    not something this case is testing, so let it lapse first.
+  await sleep(400);
+  events.length = 0;
+  host.setStatus(new Map([
+    ['s1', statusRow(null, { running: true })],
+    ['s2', statusRow(null, { running: false, completionUnread: true })],
+  ]));
+  host.notifyStatus();
+  const done = events.filter((e) => e.kind === 'done');
+  assert(done.length === 1 && done[0].body === '后台任务',
+    'completionUnread over the split table reports the completion, got ' + JSON.stringify(done));
+  assert(getTitle().indexOf('✅') !== -1, 'the split table still marks the tab');
+
+  for (const c of [...host.cleanups]) c();
+  assert(host.listeners.status.length === 0, 'split status table unsubscribed after dispose');
+}
+
+// Real cordis returns a NEW traceable proxy from every ctx.get() call, so the
+// resolved service never compares equal to the one the last subscription was
+// bound to. Treating that as "the store was swapped" tears the subscription
+// down (and with it the unseen-completion ledger) once per 1.5 s retry, so a
+// background completion is announced again on every pass.
+async function splitStatusProxyChurnHost() {
+  console.log('\n— 0.3.0 host: ctx.get() hands back a fresh traceable proxy per read —');
+  const b = bootBundle();
+  const host = buildHost({ withSplitStatus: true, withWorkspace: true, freshStatusProxy: true });
+  const { mod, win, doc, events } = b;
+
+  mod.apply(host.ctx);
+  win.__dshNotifyMe.onEvent = (kind, payload) => events.push({ kind, ...payload });
+  assert(win.__dshNotifyMe.debug().uiSessionSource === 'sessionStatus',
+    'fresh-proxy host still binds the split table');
+
+  host.setList({ ids: ['s1', 's2'], byId: { s1: { running: true, displayTitle: '当前会话' }, s2: { running: true, displayTitle: '后台任务' } }, phase: 'ready' });
+  host.notifyList();
+  doc.hidden = true; doc.visibilityState = 'hidden';
+
+  // 1) one background completion: one done alert, even across the bind retry.
+  host.setStatus(new Map([['s2', statusRow(null, { running: false, completionUnread: true })]]));
+  host.notifyStatus();
+  assert(events.filter((e) => e.kind === 'done').length === 1,
+    'one completion alerts once, got ' + JSON.stringify(events));
+  await sleep(1700); // the 1.5 s bind retry period
+  assert(events.filter((e) => e.kind === 'done').length === 1,
+    'the bind retry must not re-announce the same completion (fresh proxy is not a swapped store), got ' + JSON.stringify(events));
+
+  // 2) same for a pending approval.
+  events.length = 0;
+  host.setStatus(new Map([
+    ['s1', statusRow(approval('approval:301'))],
+    ['s2', statusRow(null, { running: false, completionUnread: true })],
+  ]));
+  host.notifyStatus();
+  assert(events.filter((e) => e.kind === 'attention').length === 1,
+    'one approval alerts once, got ' + JSON.stringify(events));
+  await sleep(1700);
+  assert(events.filter((e) => e.kind === 'attention').length === 1,
+    'the bind retry must not re-announce the same approval, got ' + JSON.stringify(events));
+  assert(host.listeners.status.length === 1, 'exactly one subscription survives the retries, got ' + host.listeners.status.length);
+
+  for (const c of [...host.cleanups]) c();
+}
+
 (async () => {
   await legacyHost();
   await currentHost();
   await modernHost();
+  await splitStatusHost();
+  await splitStatusProxyChurnHost();
   await currentSessionTitle();
   await subagentSessions();
   await completionUnreadChannel();

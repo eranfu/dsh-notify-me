@@ -2,6 +2,70 @@
 
 All notable changes to **dsh-notify-me** are documented here.
 
+## [1.28.13] — 2026-12-15
+
+只想在需要自己操作时才被打扰，不想要每条「回复完成」通知（[#89](https://github.com/chromoany/dsh-notify-me/issues/89)，报告 [xdedss](https://github.com/xdedss)）。给「回复完成」提醒时机加一个「从不提醒」选项。
+
+### 新增
+
+- **「回复完成」新增「从不提醒」选项**（[#89](https://github.com/chromoany/dsh-notify-me/issues/89)）：设置页「『回复完成』什么时候提醒」下拉从三档变四档，选「从不提醒」后「回复完成」通知（含声音）永不发出；「需要你」的审批、提问提醒不受影响。`donePolicy` 取值新增 `"never"`，设置页「前台也提醒（一键）」仍按原逻辑派生（它只写 `"always"` 或 `"background"`）。
+- **宿主侧兜底跟着「从不提醒」**：心跳与释放体新增 `donePolicy` 字段，宿主侧 `turn/end` 推「回复完成」前检查它，`never` 时不推；审批照常推送。旧宿主不认识该字段时照旧按原有规则推送。
+
+### 测试
+
+- `smoke/smoke-test.cjs`：心跳与释放体断言补 `donePolicy`；新增「改策略立即补一次心跳」的用例；`donePolicyScopes()` 覆盖 `never` 下既不弹也不记；设置页用例覆盖四档选项与落盘。
+- `smoke/page-bridge-test.mjs`：`createPresence` 的 `donePolicy` 归一（`never` → `doneAlertsAllowed() === false`，未知/缺字段保留旧值，改回后恢复）。
+- `smoke/host-fallback-test.mjs`：`donePolicy: never` 时 `turn/end` 不投递、`approval/asked` 照常；改回后 `turn/end` 恢复。
+
+### 文档
+
+- 四份 README（`README.md` 与 `docs/README.{en,zh-TW,ru}.md`）与三份 `docs/console-config*.md`：提醒时机补「从不提醒」，心跳契约补 `donePolicy`，并说明宿主兜底 `turn/end` 同样遵守。
+
+## [1.28.12] — 2026-12-15
+
+macOS 桌面端装完插件还要自己装 Xcode Command Line Tools、再跑一次 `bash macos/build.sh` 才能弹系统通知，每次 npm 更新又会把本地编好的助手删掉（[#88](https://github.com/chromoany/dsh-notify-me/issues/88)，报告 IronManCantFix）。这一版把编好的通用助手直接放进 npm 包，装完即用。
+
+### 新增
+
+- **macOS 通知助手随 npm 包分发**（[#88](https://github.com/chromoany/dsh-notify-me/issues/88)）：`macos/DSH Notify.app` 改由 GitHub Actions 在 `macos-latest` 上构建——`swiftc` 分别编译 arm64 与 x86_64 后用 `lipo` 合成为通用二进制，工作流用 `lipo -info` 与 `codesign --verify --deep --strict` 校验后上传，产物提交进仓库。`package.json` 的 `files` 纳入整个 app；`macos/build.sh` 同步改为 universal 构建，并新增 `macos/icon.icns` 作为 CI 上没有 `/Applications/DeepSeek Harness.app` 时的图标来源。
+- 首次探测助手时若二进制存在但没有可执行位（Windows 上 `npm pack` 把文件存成 0644），宿主自动补上 0755，不再误报「助手缺失」。
+
+### 变更
+
+- 设置页的助手诊断与测试按钮文案（四语）改为「助手缺失」，并提示重装插件即可补回或跑 `bash macos/build.sh` 重建，不必重启宿主。
+
+### 测试
+
+- `smoke/smoke-test.cjs` 的 macOS 助手诊断用例跟随新文案更新断言。
+
+### 文档
+
+- 四份 README 同步：macOS 无需 Xcode Command Line Tools 与手动编译，npm 包自带预编译通用助手；删除或自建仍可运行 `bash macos/build.sh`。
+
+## [1.28.11] — 2026-12-13
+
+DSH 0.3.0 发布后，插件在 `0.3.0-alpha.1` 上装都装不进去，装上之后「回复完成」又静默失效（[#84](https://github.com/chromoany/dsh-notify-me/issues/84)，报告 [Enough1122](https://github.com/Enough1122)；[#86](https://github.com/chromoany/dsh-notify-me/issues/86) 在 `0.3.0-rc.1` 上复现同一现象）。前者是安装门控，后者是宿主把状态表挪进了新包；修完这两处，真实宿主又露出第三处——服务代理每次取都是新对象，按对象判等会反复重绑并重复播报（[#85](https://github.com/chromoany/dsh-notify-me/pull/85) 的定位）。三处都落在「接口还在，但路换了」的边界上。
+
+### 变更
+
+- **放行 DSH 0.3.0（`0.3.0-alpha.1` / `0.3.0-rc.1`）**（[#84](https://github.com/chromoany/dsh-notify-me/issues/84)）：宿主 `0.3.0` 起把 `peerDependencies` 当硬门控，按 `includePrerelease` 语义解释范围——`>=0.2.0-rc.1 <0.3.0-0` 不含 `0.3.0-alpha.1`，于是 `dsh plugin add` 直接被拒，报 `requires @deepseek-ai/dsh-client-locale …`。范围补上 `>=0.3.0-0 <0.4.0-0`，`dsh.compatibility.dshReleases` 同步补这两版。
+
+### 修复
+
+- **0.3.0 上「回复完成」提醒与 `✅` 标题标记静默失效**（[#84](https://github.com/chromoany/dsh-notify-me/issues/84)、[#86](https://github.com/chromoany/dsh-notify-me/issues/86)）：0.3.0 把 `sessionStatus` 这张表从 `ui-session` 挪进新包 `@deepseek-ai/dsh-client-ui-session-status`，服务名仍是 `uiSession.sessionStatus`，`ui-session` 里已没有同名属性；插件原来只读 `ctx.uiSession.sessionStatus`，属性不存在时抛错又被 catch 吞掉，`debug().uiSession` 照样报 `bound`、`uiSessionSource` 退回 `pendingInteractions`——看着一切正常，实际完成提醒和标题标记整条关掉。现在 `interactionStore()` 取不到实例属性时，再按服务名 `ctx.get("uiSession.sessionStatus")` 取一次，两条读路径共用同一个函数。
+- **重绑检测把每次读取当成「服务被换掉」，同一条完成提醒反复播**：真实 cordis 4 的 `ctx.get()` 每次都返回新的 traceable proxy，`uiSession.sessionStatus` 也不例外，`interactionStore()` 拿到的对象因此永远不等于上次订阅的那个；1.5 秒一次的重绑检查每次都拆掉订阅，而 `detachUiSession()` 会连「已播报」台账一起清空，于是同一条完成提醒按重绑节奏反复播。现在同一来源（`sessionStatus` / `pendingInteractions`）视为同一张表，只有换来源才重绑。
+
+### 测试
+
+- `smoke/smoke-test.cjs` 新增 `splitStatusHost()`：假宿主不再把状态表挂上 `uiSession`，只以 `"uiSession.sessionStatus"` 服务名提供；断言等待提醒、「回复完成」提醒与 `debug().uiSessionSource === "sessionStatus"` 都照常。
+- `smoke/smoke-test.cjs` 新增 `splitStatusProxyChurnHost()`：`ctx.get` 每次返回新的委托对象，断言 1.7 秒后的重绑检查不会把同一条完成提醒再播一次（未修前失败，日志里是同一条 `done` 出现两次）。
+- `smoke/cordis-host-test.mjs` 收编真实 cordis 的 `nested` 宿主：父服务只留旧表、状态表以 `uiSession.sessionStatus` 单独注册、属性访问按真实宿主抛 `cannot get property … without inject`；并加一条「重试后不重复播报」的断言。
+
+### 文档
+
+- 四份 README 与 `docs/compatibility`（简中 / 英 / 俄）：安装前置条件、兼容性徽章、实测名单与形状表补上 0.3.0，并记录 `0.3.0-alpha.1` / `0.3.0-rc.1` 的隔离实测（94 个启动条目、插件在 index 80、bundle 200、`apply` 执行、四条宿主路由应答），以及第三个「换存储或字段名不会报错」的坑。
+- README 复核后的三处口径修正（四语同步）：`peerDependencies` 写清是「推荐下限」而不是区间下界（完整范围从 `^0.1.1-rc.2` 起，见 `package.json`）；环境要求按宿主拆开——插件自身 Node ≥ 18，0.3.0 宿主的 CLI 另要求 `^24.22.3 || >=26.13.1`；0.3.0 实测小节删去无法复现的「1.28.10 的 `lib/client.js` 加宿主 70 B 注释」，只留两版字节数。`docs/README.md` 的坑数同步改为三个，繁体 README 的 `compatibility.md` 链接标注「簡體」。
+
 ## [1.28.10] — 2026-12-08
 
 装成应用的窗口里审批通知一直没有按钮：`#80` 修完之后同一个现象又在 Computer Use 的应用同意上复现（[#82](https://github.com/chromoany/dsh-notify-me/issues/82)，报告 [glvaper](https://github.com/glvaper)）。这次没去问报告人要数据，直接沿注册路径查——Service Worker 注册在启动时失败一次就再也不重试，那个窗口整场都只能走没有按钮的通道。
