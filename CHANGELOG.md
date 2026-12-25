@@ -2,6 +2,71 @@
 
 All notable changes to **dsh-notify-me** are documented here.
 
+## [1.28.18] — 2026-12-24
+
+### 修复
+
+- 修复 Windows 桌面端「测试审批按钮」的误报。原生通知带有「拒绝 / 同意」按钮时，设置页不再提示当前通道不支持快捷裁决。
+- 启动时等待 Windows 原生通知通道检测完成，再显示测试结果。使用无按钮的通知通道时，设置页仍会提示回到对话里裁决。
+
+## [1.28.17] — 2026-12-24
+
+### 修复
+
+- 外部推送的消息模板改为独占一行的多行编辑框；保存、重新加载和发送时保留换行（[#97](https://github.com/chromoany/dsh-notify-me/issues/97)）。
+
+- 支持 DSH 0.4.0-alpha.1 的安装版本范围和新的 `uiSession:sessionStatus` 服务名，保留旧服务名回退（[#99](https://github.com/chromoany/dsh-notify-me/issues/99)、[#100](https://github.com/chromoany/dsh-notify-me/issues/100)）。已在 Web 端实测会话状态订阅、待处理页和提醒开关。桌面端原生通知尚未实测。
+
+### 文档与测试
+
+- 说明 macOS 原生通知助手可能被系统直接拒绝授权（[#96](https://github.com/chromoany/dsh-notify-me/issues/96)）；补充错误透传回归测试。尚未确认原生授权失败原因。
+
+## [1.28.16] — 2026-12-22
+
+多工作区下只看到角标上的等待数量，不知道具体是谁在等（[#93](https://github.com/chromoany/dsh-notify-me/issues/93)，报告 [JackyIsJacky](https://github.com/JackyIsJacky)）；自建 Bark 服务没有 CORS / OPTIONS 路由且只读表单，导致不透明回退送不出提醒（[#92](https://github.com/chromoany/dsh-notify-me/pull/92)，作者 [ttxs69](https://github.com/ttxs69)）；Windows 当前会话在窗口失焦或最小化后不计入任务栏角标（[#94](https://github.com/chromoany/dsh-notify-me/issues/94) / [#95](https://github.com/chromoany/dsh-notify-me/pull/95)，报告与补丁 [magirisyang](https://github.com/magirisyang)）。
+
+### 新增
+
+- **侧栏「待处理」页**：列出有待答请求（待审批 / 方案待确认 / 待回答）或回复完成但未读的对话，按时间排序并标明所属工作区；点一行打开对应对话，或点「打开下一个」打开第一条；静音会话不出现，页面支持简中、繁體中文、英文与俄语。
+
+### 修复
+
+- **自建 Bark 服务的不透明回退**：当 JSON 请求被预检拦下、`bark-server` 的 V1 处理器只接受 query / 表单 / multipart 时，不透明回退改发 `application/x-www-form-urlencoded` 表单（`title` / `body` / `group`），手机不再收到空提醒。
+- **窗口离开时的任务栏角标**：当前会话只在窗口可见、获得焦点且用户未空闲时从角标中排除；失焦、隐藏 / 最小化或空闲时它照常计入，回到前台后自动退出。焦点、可见性与空闲状态切换都会重算角标。
+
+### 测试
+
+- `smoke/smoke-test.cjs` 新增 `pendingPanelUi()`：覆盖待处理列表的排序、标签、工作区、行点击与「打开下一个」、空状态和静音过滤。
+- `smoke/smoke-test.cjs` 的 `externalWebhooks()` 新增 `bark-server` 表单回退用例，`dockBadgeWhileAway()` 覆盖失焦 / 隐藏 / 空闲下当前会话计数与回到页面清空。
+
+### 文档
+
+- 四份 README 补充「待处理」页说明，并致谢 #92、#93、#94 / #95 的贡献者。
+
+## [1.28.15] — 2026-12-20
+
+Windows 原生 Toast 与页面通知的「回复完成」提醒只有会话标题，看不到回复摘要（[#91](https://github.com/chromoany/dsh-notify-me/issues/91)，报告 [xuduanfeng](https://github.com/xuduanfeng)）。页面侧快照不再携带 assistant 文本，改由宿主补齐摘要。
+
+### 修复
+
+- **页面完成提醒向宿主补回复摘要**（[#91](https://github.com/chromoany/dsh-notify-me/issues/91)）：`lib/client.js` 的 `fireDone()` 在没有摘要、会话已知且不是 macOS 桌面助手通道时，`POST /__dsh-notify-me/reply-snippet` 读取该会话最后一条 assistant 消息开头（80 字符，压成一行），把摘要接在会话名下一行；请求失败、正文为空或服务缺失时保持原来只有会话名的正文。Windows 原生 Toast、页面通知与 Service Worker 退路都适用；快照已带摘要时继续优先用快照，macOS 桌面助手仍由宿主自己补。
+- **宿主新增回复摘要路由**：`lib/index.js` 注册 `POST /__dsh-notify-me/reply-snippet`，走 `guardRequest` 本机闸门、只接受 POST、最多 16 KiB JSON，调用现有的 `replySnippet(ctx, sessionId)`（宿主自己的 `sessionQuery` 读会话日志）；没有该服务、读日志失败或没有文本时返回 `{ ok: true, text: "" }`，不抛错。中继与 macOS 助手的补摘要逻辑不变。
+
+### 测试
+
+- `smoke/smoke-test.cjs` 新增 `doneReplySnippetRoute()`：成功把宿主摘要拼成第二行、非 200 / 网络失败 / 空文本回退为只有会话名、快照带摘要时不请求路由、macOS 桌面不请求路由。
+- `smoke/host-route-test.mjs` 新增摘要路由断言：只接受 POST、本机 Host 闸门、坏 JSON `400`、超限 `413`、摘要压成一行、缺 `sessionQuery` / 空会话 / 读取抛错返回 200 空文本、缺 `sessionId` 返回空文本。
+- `smoke/page-bridge-test.mjs` 更新禁用与仅宿主兜底组合下的路由数量断言。
+
+## [1.28.14] — 2026-12-18
+
+说明默认「仅后台」什么时候会提醒（[#90](https://github.com/chromoany/dsh-notify-me/issues/90)，报告 [flyneth](https://github.com/flyneth)）。只改文案与文档，提醒判定没有变化。
+
+### 文档
+
+- 四语设置页的「仅后台」说明补全：窗口不在前台、页面隐藏或闲置超时才算后台；窗口在前台操作页面（包括打开右侧面板或插件页）仍算在场，不弹「回复完成」提醒。
+- 四份 README 与三份 `docs/console-config*.md` 的「仅后台」定义同步写清「不分屏幕里是对话还是面板」，并说明需要前台提醒时改选「总是提醒」或「仅当前对话静默」。
+
 ## [1.28.13] — 2026-12-15
 
 只想在需要自己操作时才被打扰，不想要每条「回复完成」通知（[#89](https://github.com/chromoany/dsh-notify-me/issues/89)，报告 [xdedss](https://github.com/xdedss)）。给「回复完成」提醒时机加一个「从不提醒」选项。

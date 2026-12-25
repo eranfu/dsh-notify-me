@@ -150,7 +150,7 @@ function bootBundle(opts) {
 //   withSplitStatus  — 0.3.0 host: the table moved out of ui-session into its
 //                      own client plugin and is the `uiSession.sessionStatus`
 //                      service; uiSession itself only carries the pending map
-function buildHost({ withUiSession, withSessionStatus, withSplitStatus, withWorkspace, freshStatusProxy }) {
+function buildHost({ withUiSession, withSessionStatus, withSplitStatus, withWorkspace, freshStatusProxy, statusServiceName = "uiSession.sessionStatus" }) {
   const listeners = { list: [], face: [], uiPending: [], status: [] };
   let listState = { ids: [], byId: {}, current: 's1', phase: 'ready' };
   let faceSnap = { sessionId: 's1', running: false, pending: [], nodes: [], partial: null };
@@ -215,8 +215,8 @@ function buildHost({ withUiSession, withSessionStatus, withSplitStatus, withWork
         subscribe: (fn) => { listeners.uiPending.push(fn); return () => { listeners.uiPending = listeners.uiPending.filter((f) => f !== fn); }; },
       },
     };
-    ctx['uiSession.sessionStatus'] = statusService;
-    ctx.get = (name) => (name === 'uiSession.sessionStatus' ? (freshStatusProxy ? makeStatusService() : statusService) : undefined);
+    ctx[statusServiceName] = statusService;
+    ctx.get = (name) => (name === statusServiceName ? (freshStatusProxy ? makeStatusService() : statusService) : undefined);
   }
   if (withWorkspace) {
     ctx.uiWorkspace = { openSession: (id) => { opened.push(id); } };
@@ -1239,6 +1239,120 @@ async function dockBadgeHostFailures() {
   for (const c of [...halfHost.cleanups]) c();
 
   console.log('dock badge containment OK: throwing store recorded, repaint survives, half API clears with setAppBadge(0)');
+}
+
+// A selected conversation is only truly "on screen" while the window is visible
+// and focused. Once the user switches to another app, minimises DSH, or goes
+// idle, its pending wait and completion-unread must join the badge count;
+// otherwise a single-conversation user never sees a completion badge at all.
+async function dockBadgeWhileAway() {
+  console.log('\n— dock badge: the current conversation counts once the window is away —');
+  const painted = [];
+  const b = bootBundle({
+    extend(sandbox) {
+      sandbox.navigator = {
+        setAppBadge(n) { painted.push(n); },
+        clearAppBadge() { painted.push(0); },
+      };
+    },
+  });
+  const host = buildHost({ withSessionStatus: true, withWorkspace: true });
+  const cur = { running: false, displayTitle: '当前会话', retainedBy: { mainView: 1 } };
+  const other = { running: false, displayTitle: '另一个', retainedBy: {} };
+  b.mod.apply(host.ctx);
+  // Keep approvals from being queued behind currentHiddenOnly, so the idle
+  // timer is controlled by this case rather than by a quieted-alert re-arm.
+  b.win.__dshNotifyMe.setConfig({ sound: false, currentHiddenOnly: false, attentionHiddenOnly: false, donePolicy: 'always' });
+  host.setList({ ids: ['s1', 's2'], byId: { s1: cur, s2: other }, phase: 'ready', projectionsBySession: {} });
+  host.notifyList();
+  assert(painted.length >= 1 && painted[0] === 0, 'boot clears a stale badge, got ' + JSON.stringify(painted));
+
+  const last = () => painted[painted.length - 1];
+  const approval = question('question:badge-away1', { sessionId: 's1' });
+  host.setStatus(new Map([
+    ['s1', statusRow(approval, {})],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 0, 'a pending approval on the focused conversation is already in view, got ' + JSON.stringify(painted));
+
+  // Blur: document.visibilityState is still visible, but the window is behind
+  // another app. The selected conversation must now count.
+  b.setWindowFocus(false);
+  assert(last() === 1, 'losing focus puts the current conversation pending approval on the badge, got ' + JSON.stringify(painted));
+  assert(b.win.__dshNotifyMe.debug().dockBadgeCount === 1, 'debug reports the painted away count');
+
+  // Another waiting conversation still adds to it; focusing drops only the
+  // conversation now in front, leaving the other one on the icon.
+  host.setStatus(new Map([
+    ['s1', statusRow(approval, {})],
+    ['s2', statusRow(null, { running: false, completionUnread: true })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 2, 'the away current conversation and another unread one count as 2, got ' + JSON.stringify(painted));
+  b.setWindowFocus(true);
+  assert(last() === 1, 'refocusing removes only the current conversation from the count, got ' + JSON.stringify(painted));
+  host.setStatus(new Map([
+    ['s1', statusRow(approval, {})],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 0, 'clearing the other unread leaves nothing while the current one is focused, got ' + JSON.stringify(painted));
+
+  // The DSH 0.3 status table marks the current open conversation
+  // completion-unread when the window is not visible+focused. That single row
+  // is exactly the reported single-conversation background completion case.
+  b.setWindowFocus(false);
+  host.setStatus(new Map([
+    ['s1', statusRow(null, { running: false })],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 0, 'nothing pending or unread leaves the badge clear, got ' + JSON.stringify(painted));
+  host.setStatus(new Map([
+    ['s1', statusRow(null, { running: false, completionUnread: true })],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 1, 'the current conversation finishing in the background paints 1, got ' + JSON.stringify(painted));
+  // Returning to the window hides the current row immediately, even before the
+  // host clears its reading record; the badge must not linger.
+  b.setWindowFocus(true);
+  assert(last() === 0, 'refocusing clears the current conversation badge immediately, got ' + JSON.stringify(painted));
+  host.setStatus(new Map([
+    ['s1', statusRow(null, { running: false })],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 0, 'the host acknowledgement keeps the focused badge clear, got ' + JSON.stringify(painted));
+
+  // Minimised/fully hidden while the last known focus state is still true.
+  host.setStatus(new Map([
+    ['s1', statusRow(approval, {})],
+    ['s2', statusRow(null, { running: false })],
+  ]));
+  host.notifyStatus();
+  assert(last() === 0, 'a focused pending approval does not count before hiding, got ' + JSON.stringify(painted));
+  b.doc.hidden = true; b.doc.visibilityState = 'hidden';
+  b.fireVisibility();
+  assert(last() === 1, 'hiding the window counts the current pending approval, got ' + JSON.stringify(painted));
+  b.doc.hidden = false; b.doc.visibilityState = 'visible';
+  b.fireVisibility();
+  assert(last() === 0, 'showing the window again drops the current conversation, got ' + JSON.stringify(painted));
+
+  // Idle away while focused: the host still considers the row read, but a
+  // pending request on it must start counting once the plugin calls the user away.
+  b.win.__dshNotifyMe.setConfig({ idleMinutes: 0.0005 });
+  b.fireActivity();
+  assert(last() === 0, 'fresh input keeps the focused pending approval out of the count, got ' + JSON.stringify(painted));
+  await sleep(180);
+  assert(b.win.__dshNotifyMe.debug().away === true, 'the focused window has gone idle');
+  assert(last() === 1, 'running out the idle clock counts the current pending approval, got ' + JSON.stringify(painted));
+  b.fireActivity();
+  assert(last() === 0, 'new input after idling clears the current conversation again, got ' + JSON.stringify(painted));
+  b.win.__dshNotifyMe.setConfig({ idleMinutes: 0 });
+  for (const c of [...host.cleanups]) c();
+  console.log('dock badge away OK: current session counts on blur/hide/idle, clears on return');
 }
 
 // A Goal session ends a turn per round: the round driver queues the next turn
@@ -3204,6 +3318,7 @@ function settingsBoot(seedConfig, seedSound, opts) {
     configNow: () => b.win.__dshNotifyMe.config,
     debugNow: () => b.win.__dshNotifyMe.debug(),
     apiNow: () => b.win.__dshNotifyMe,
+    host,
     // Press the exact control the user presses, then re-render the way React
     // would, so the feedback the press produced is readable.
     press: pressAria,
@@ -3307,7 +3422,8 @@ async function externalWebhooks() {
   // probe, the heartbeat and the release beacon — and that traffic belongs to
   // the hostBridgeLease case, so the webhook assertions below count everything
   // else (Bark's delivery fallback is a GET off this route, and stays in).
-  const isProbe = (c) => c.url === HOST_BRIDGE_ROUTE;
+  const isProbe = (c) => c.url === HOST_BRIDGE_ROUTE
+    || c.url === '/__dsh-notify-me/reply-snippet';
   // A live probe-blind view. The cases reset the log with `.length = 0`, so the
   // view stays array-shaped: records are re-filtered from the underlying spy on
   // every read, and a reset skips everything recorded so far (the log only
@@ -3496,6 +3612,47 @@ async function externalWebhooks() {
   const opaqueHealth = opaque.win.__dshNotifyMe.debug().external.health.t1;
   assert(opaqueHealth && opaqueHealth.status === 'unverified' && opaqueHealth.reason === 'opaque',
     'the unverified verdict carries its reason, got ' + JSON.stringify(opaqueHealth));
+
+  // 3d-ii) a self-hosted Bark server (Finb/bark-server) ships no CORS
+  //        middleware and no OPTIONS route, so the CORS POST dies in the
+  //        preflight and the page falls back to the opaque POST. bark-server's
+  //        V1 handler only reads query/form/multipart/path — never a raw JSON
+  //        body — so an opaque fallback that still carries the JSON string
+  //        arrives as an empty alert and the phone shows "Empty Message". The
+  //        fallback body has to be the form the server can parse.
+  const barkServer = (rec) => {
+    if (relayProbe(rec)) return bridgeAnswer(RELAY_OFF);
+    if (rec.opts.mode === 'cors') throw new TypeError('Failed to fetch'); // preflight 405
+    // Finb/bark-server route_push.go: JSON only for application/json, form otherwise.
+    const ct = String(rec.opts.headers['Content-Type'] || '');
+    let title = '';
+    let body = '';
+    if (ct.indexOf('application/json') === 0) {
+      const p = JSON.parse(rec.body); title = p.title || ''; body = p.body || '';
+    } else if (ct.indexOf('application/x-www-form-urlencoded') === 0) {
+      const f = new URLSearchParams(rec.body); title = f.get('title') || ''; body = f.get('body') || '';
+    }
+    barkServer.last = (!title && !body) ? 'Empty Message' : title + ' | ' + body;
+    return { ok: true, status: 200 };
+  };
+  const selfBark = bootWeb(barkServer, {
+    externalEnabled: true,
+    externalTargets: [{ id: 't1', type: 'bark', url: 'http://bark.lan/DEVKEY' }],
+  });
+  await flush();
+  selfBark.calls.length = 0;
+  const rBark = await selfBark.win.__dshNotifyMe.testExternal();
+  assert(rBark.unverified === 1 && rBark.failed === 0, 'a self-hosted Bark target lands on unverified, got ' + JSON.stringify(rBark));
+  const barkCalls = selfBark.calls;
+  assert(barkCalls.length === 2 && barkCalls[0].opts.mode === 'cors' && barkCalls[1].opts.mode === 'no-cors',
+    'CORS POST first, then exactly one opaque POST, got ' + JSON.stringify(barkCalls.map((c) => c.opts.mode)));
+  assert(String(barkCalls[1].opts.headers['Content-Type']).indexOf('application/x-www-form-urlencoded') === 0,
+    'the opaque Bark fallback is a form, got ' + barkCalls[1].opts.headers['Content-Type']);
+  const barkForm = new URLSearchParams(barkCalls[1].body);
+  assert(barkForm.get('title') === '外部通知测试' && typeof barkForm.get('body') === 'string' && barkForm.get('body').length > 0 && barkForm.get('group') === 'dsh-notify-me',
+    'the opaque Bark form carries title/body/group, got ' + JSON.stringify(barkCalls[1].body));
+  assert(barkServer.last === '外部通知测试 | ' + barkForm.get('body'),
+    'a bark-server V1 handler reads the fallback as a real alert, got ' + JSON.stringify(barkServer.last));
 
   // 4) real alerts mirror through fire(); the per-kind toggles gate only them.
   armed.calls.length = 0;
@@ -4446,7 +4603,33 @@ async function settingsExternalRows() {
     ]
   }, null, { advanced: true });
   assert(typed.find((n) => n.props && n.props['aria-label'] === '签名密钥'), 'feishu exposes the signing-secret field');
-  assert(typed.find((n) => n.props && n.props['aria-label'] === '消息模板'), 'chat targets expose the template field');
+  const templates = typed.findAll((n) => n.props && n.props['aria-label'] === '消息模板');
+  assert(templates.length === 3 && templates.every((n) => n.type === 'textarea' && n.props.rows === 3),
+    'chat targets expose three-row multiline template fields');
+  const templateRow = typed.find((n) => n.type === 'div' && n.children && Array.isArray(n.children[0]) && n.children[0].includes(templates[0]));
+  assert(templateRow && templateRow.children[0].length === 1, 'the template has its own full-width secondary row');
+  const secretField = typed.find((n) => n.props && n.props['aria-label'] === '签名密钥');
+  assert(secretField.type === 'input', 'signing secrets remain single-line inputs');
+  const multilineTemplate = '【{{event}}】{{title}}\n{{body}}\n\n{{title}}  ';
+  templates[0].props.onChange({ currentTarget: { value: multilineTemplate } });
+  assert(typed.configNow().externalTargets[0].template === multilineTemplate, 'template edits persist newlines and spaces');
+  typed.renderNow();
+  assert(typed.find((n) => n.props && n.props['aria-label'] === '消息模板').props.value === multilineTemplate,
+    'controlled template retains line breaks after rerender');
+  const savedConfig = JSON.parse(JSON.stringify(typed.configNow()));
+  const templateCalls = [];
+  const restored = settingsBoot(savedConfig, null, { advanced: true, fetch: (url, opts) => {
+    if (String(url).includes('open.feishu.cn')) templateCalls.push(opts);
+    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"code":0}') });
+  } });
+  const restoredField = restored.find((n) => n.props && n.props['aria-label'] === '消息模板');
+  assert(restoredField.type === 'textarea' && restoredField.props.value === multilineTemplate, 'reload retains multiline template');
+  const sent = await restored.apiNow().testExternal();
+  assert(templateCalls.length === 1 && sent.sent >= 1, 'configured Feishu test sends exactly once');
+  const feishu = JSON.parse(templateCalls[0].body);
+  assert(feishu.content.text === '【attention】外部通知测试\n这是一条测试消息：外部通知通道工作正常\n\n外部通知测试  ',
+    'Feishu preserves the exact rendered line breaks and whitespace, got ' + JSON.stringify(feishu.content.text));
+  restored.cleanup();
   assert(typed.find((n) => n.props && n.props['aria-label'] === 'appToken'), 'wxpusher exposes the appToken');
   assert(typed.find((n) => n.props && n.props['aria-label'] === '接收者 UID'), 'wxpusher exposes the receiver UID');
   assert(typed.findAll((n) => n.props && n.props['aria-label'] === '推送地址').length === 1,
@@ -4951,6 +5134,53 @@ function corruptStoredConfig() {
   console.log('corrupt config OK: null / string / number / array all fall back to the defaults');
 }
 
+async function winApprovalTestFeedback() {
+  console.log('\n— settings: Windows approval buttons work without a Service Worker —');
+  for (const enabled of [true, false]) {
+    let answerProbe;
+    const probe = new Promise((resolve) => { answerProbe = resolve; });
+    const posts = [];
+    const s = settingsBoot(null, null, {
+      withNotification: true,
+      seed(sandbox) {
+        sandbox.location = { origin: 'dsh-app://app', protocol: 'dsh-app:' };
+        sandbox.navigator = { userAgent: WINDOWS_UA };
+      },
+      fetch(url, opts) {
+        if (!String(url).endsWith('/win-toast')) return Promise.resolve({ ok: false, status: 404 });
+        if (opts.method !== 'POST') return probe;
+        posts.push(JSON.parse(opts.body));
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true, token: 'test' }) });
+      },
+    });
+    try {
+      const press = () => s.find((n) => n.type === 'button' && n.children[0] === '测试「审批按钮」').props.onClick();
+      if (enabled) {
+        press();
+        assert(!s.renderNow().includes('已发送测试提醒'), 'wait for the native probe before reporting delivery');
+      }
+      answerProbe({ ok: true, json: async () => ({ enabled, actions: [] }) });
+      await sleep(20);
+      if (!enabled) press();
+      const text = s.renderNow();
+      const dict = s.dictNow().zh;
+      assert(text.includes('已发送测试提醒'), 'the test reports delivery');
+      assert(text.includes(dict.quickApprovalNote) === enabled, 'the settings hint follows the native channel');
+      assert(text.includes(dict.bridgeOffDesktop) === !enabled, 'only the desktop fallback lacks buttons');
+      assert(text.includes(dict.testApprovalNoBridge) === !enabled, 'the feedback matches the sent notification');
+      if (enabled) {
+        assert(posts.length === 1 && posts[0].approvalKey, 'one actionable native test was posted');
+        press();
+        await sleep(20);
+        assert(posts.length === 2 && !s.renderNow().includes(dict.testApprovalNoBridge),
+          'a test after startup also recognises native buttons');
+      } else {
+        assert(posts.length === 0 && s.lastNotification(), 'the desktop fallback used a plain notification');
+      }
+    } finally { s.cleanup(); }
+  }
+}
+
 // A worker refusal arrives a tick after the click. The settings page used to
 // read lastToastReject synchronously, so the button said "sent" for a toast the
 // platform had already refused — the surviving half of issue #18 on the path
@@ -5127,7 +5357,7 @@ async function mutedSessionsHonoured() {
     withNotification: true,
     extend(sandbox) {
       sandbox.fetch = (url, init) => {
-        calls.push({ url, init });
+        if (String(url) !== '/__dsh-notify-me/reply-snippet') calls.push({ url, init });
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
       };
     },
@@ -5357,6 +5587,115 @@ function mutedSessionsUi() {
   page.cleanup();
   sb.cleanup();
   console.log('mute UI OK: bell toggles one row, mark follows it, menu row toggles too, switch hides only the idle bell, card clears the list');
+}
+
+// ── issue #93: the sidebar "Pending" page lists every waiting conversation ──
+function pendingPanelUi() {
+  console.log('\n— pending panel: waiting conversations listed, clickable, muted ones hidden —');
+  const sb = settingsBoot({ sound: false, language: 'zh', mutedSessions: ['s-muted'] });
+  const dict = sb.dictNow();
+  for (const lang of ['zh', 'zh-TW', 'en', 'ru']) {
+    for (const key of ['pendingPanel', 'pendingHint', 'pendingApproval', 'pendingPlan', 'pendingQuestion', 'pendingDefault', 'pendingDone', 'pendingNext', 'pendingEmpty']) {
+      assert(dict[lang] && dict[lang][key], lang + ' defines ' + key);
+    }
+  }
+  const zh = dict.zh;
+  assert(sb.injectedNow().indexOf('sidebar.panellist') !== -1, 'the sidebar panel list slot is injected');
+  assert(sb.injectedNow().indexOf('main') !== -1, 'the main slot is injected');
+  const sideReg = sb.registeredNow().find((r) => r.spec && r.spec.name === 'sidebar.panellist' && r.spec.id === 'dsh-notify-me-pending');
+  const mainReg = sb.registeredNow().find((r) => r.spec && r.spec.name === 'main' && r.spec.key === 'dsh-notify-me-pending');
+  assert(sideReg && mainReg, 'the pending sidebar entry and main page both registered');
+  assert(sideReg.spec.label() === zh.pendingPanel, 'the sidebar label follows the UI language');
+
+  // Workspace titles come from the workspace browser's list store.
+  const host = sb.host;
+  host.ctx.uiWorkspace.workspaces = {
+    list: {
+      getSnapshot: () => ({ items: [{ workspaceId: 'w1', title: '工作区一', sessionIds: ['s-pending', 's-plan'] }] }),
+      subscribe: () => () => {},
+    },
+  };
+  host.setList({
+    ids: ['s-pending', 's-plan', 's-approve', 's-unread', 's-muted', 's-quiet'],
+    byId: {
+      's-pending': { displayTitle: '排查构建', retainedBy: { mainView: 1 } },
+      's-plan': { displayTitle: '确认方案', retainedBy: {} },
+      's-approve': { displayTitle: '批准变更', retainedBy: {} },
+      's-unread': { displayTitle: '整理发布说明', retainedBy: {} },
+      's-muted': { displayTitle: '已静音对话', retainedBy: {} },
+      's-quiet': { displayTitle: '安静对话', retainedBy: {} },
+    },
+    phase: 'ready',
+  });
+  // Deliberately put the unread row before the pending ones: pending work has
+  // to sort first even though the host map iterates in insertion order.
+  host.setStatus(new Map([
+    ['s-unread', statusRow(null, { completionUnread: true })],
+    ['s-quiet', statusRow(null, {})],
+    ['s-muted', statusRow(approval('a:muted'))],
+    ['s-approve', statusRow(approval('a:approve'))],
+    ['s-plan', statusRow(planReview('p:plan'))],
+    ['s-pending', statusRow(question('q:pending'))],
+  ]));
+  host.notifyStatus();
+
+  sb.beforeRender();
+  const icon = sideReg.comp({ size: 16 });
+  assert(icon && icon.type === 'svg', 'the sidebar entry renders an SVG icon');
+
+  const renderPanel = () => {
+    sb.beforeRender();
+    const el = mainReg.comp({});
+    return el.type(el.props);
+  };
+  const panel = renderPanel();
+  assert(panel.props && panel.props['data-dnm-pending'] === 'page', 'the main slot renders the pending page');
+  const panelText = collectText(panel).join(' | ');
+  assert(panelText.indexOf(zh.pendingPanel) !== -1 && panelText.indexOf(zh.pendingHint) !== -1,
+    'the panel renders its title and hint');
+  const items = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const n of node) walk(n); return; }
+    if (node.props && node.props['data-dnm-pending-session']) items.push(node);
+    if (node.children) for (const c of node.children) walk(c);
+  };
+  walk(panel);
+  assert(items.map((n) => n.props['data-dnm-pending-session']).join(',') === 's-approve,s-plan,s-pending,s-unread',
+    'pending rows come first, then the unread reply; muted/quiet rows stay out, got ' + JSON.stringify(items.map((n) => n.props['data-dnm-pending-session'])));
+  assert(panelText.indexOf('排查构建') !== -1 && panelText.indexOf('确认方案') !== -1 && panelText.indexOf('批准变更') !== -1 && panelText.indexOf('整理发布说明') !== -1,
+    'every waiting row shows its session title');
+  assert(panelText.indexOf(zh.pendingApproval) !== -1 && panelText.indexOf(zh.pendingPlan) !== -1 && panelText.indexOf(zh.pendingQuestion) !== -1 && panelText.indexOf(zh.pendingDone) !== -1,
+    'every row names why it is waiting');
+  assert(panelText.indexOf('工作区一') !== -1, 'rows show the workspace title when the host has one');
+  assert(panelText.indexOf('已静音对话') === -1 && panelText.indexOf('安静对话') === -1,
+    'muted and settled conversations are not listed');
+
+  const next = [];
+  walk(panel);
+  // The header "open next" control is not a pending-session row; find it separately.
+  const findNext = (node, out) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const n of node) findNext(n, out); return; }
+    if (node.props && node.props['data-dnm-pending-next']) out.push(node);
+    if (node.children) for (const c of node.children) findNext(c, out);
+  };
+  findNext(panel, next);
+  assert(next.length === 1 && next[0].props['data-dnm-pending-next'] === 's-approve',
+    'the "open next" button targets the first pending row');
+  next[0].props.onClick({ preventDefault() {} });
+  assert(host.opened.indexOf('s-approve') !== -1, 'opening the next row navigates through uiWorkspace.openSession');
+  items[1].props.onClick({ preventDefault() {} });
+  assert(host.opened.indexOf('s-plan') !== -1, 'clicking a row opens that conversation');
+
+  // Empty state after the last wait settles.
+  host.setStatus(new Map([['s-pending', statusRow(null, {})]]));
+  host.notifyStatus();
+  const empty = renderPanel();
+  assert(collectText(empty).join(' ').indexOf(zh.pendingEmpty) !== -1, 'the empty state is shown when nothing waits');
+  assert(host.opened.length === 2, 'opening rows is the only navigation the panel performs');
+  sb.cleanup();
+  console.log('pending panel OK: waiting rows sorted and labelled, workspace shown, rows open sessions, empty state works');
 }
 
 // ── issue #51: Android Chrome refuses the Notification constructor ─────────
@@ -5921,10 +6260,10 @@ async function approvalBodyWhenButtonsImpossible() {
 // (declaring it in `inject` would hard-gate the whole bundle on one sibling
 // entry — issue #44). Falling back to pendingInteractions there would leave the
 // approval channel working while "回复完成" went silently dead.
-async function splitStatusHost() {
-  console.log('\n— 0.3.0 host (status table split into the uiSession.sessionStatus service) —');
+async function splitStatusHost(statusServiceName = "uiSession.sessionStatus") {
+  console.log('\n— split status host (' + statusServiceName + ') —');
   const b = bootBundle();
-  const host = buildHost({ withSplitStatus: true, withWorkspace: true });
+  const host = buildHost({ withSplitStatus: true, withWorkspace: true, statusServiceName });
   const { mod, win, doc, events, getTitle } = b;
   const cur = { running: true, displayTitle: '当前会话', retainedBy: { mainView: 1 } };
   const bg = { running: true, displayTitle: '后台任务', retainedBy: {} };
@@ -6013,18 +6352,136 @@ async function splitStatusProxyChurnHost() {
   for (const c of [...host.cleanups]) c();
 }
 
+// ── completion captions from the host's reply-snippet route (issue #91) ─────
+// Snapshots no longer carry message nodes, so Windows toasts and page
+// notifications ask the host to read the last reply instead of showing only
+// the conversation title. The page falls back to that label whenever the
+// request fails, returns nothing, or macOS native filling already applies.
+async function doneReplySnippetRoute() {
+  console.log('\n— completion caption from the host reply-snippet route (issue #91) —');
+  const SNIPPET_ROUTE = '/__dsh-notify-me/reply-snippet';
+  const MAC_ROUTE = '/__dsh-notify-me/mac-notify';
+
+  async function finishCase({ response, mac = false, nodes = [] } = {}) {
+    const reply = (status, body) => Promise.resolve({
+      ok: status >= 200 && status < 300,
+      status,
+      json: () => Promise.resolve(body),
+    });
+    const snippetCalls = [];
+    const fetchStub = (url, opts) => {
+      const u = String(url);
+      const method = (opts && opts.method) || 'GET';
+      if (u === SNIPPET_ROUTE) {
+        snippetCalls.push({ url: u, opts: opts || {} });
+        return typeof response === 'function' ? response() : Promise.resolve(response);
+      }
+      if (u.indexOf(MAC_ROUTE) !== -1) {
+        return method === 'GET'
+          ? reply(200, { ok: true, enabled: mac, click: null })
+          : reply(200, { ok: true, detail: 'OK' });
+      }
+      return reply(404, {});
+    };
+    const b = bootBundle({
+      withNotification: true,
+      extend(sandbox) {
+        sandbox.location = mac
+          ? { origin: 'dsh-app://app', protocol: 'dsh-app:' }
+          : { origin: 'http://127.0.0.1:3080', protocol: 'http:' };
+        sandbox.navigator = { ...(sandbox.navigator || {}), userAgent: mac ? MAC_UA : WINDOWS_UA };
+        sandbox.fetch = fetchStub;
+      },
+    });
+    const host = buildHost({ withSessionStatus: true, withWorkspace: true });
+    const { mod, win, doc, events } = b;
+    doc.hidden = true; doc.visibilityState = 'hidden';
+    mod.apply(host.ctx);
+    win.__dshNotifyMe.onEvent = (kind, payload) => events.push({ kind, ...payload });
+    win.__dshNotifyMe.setConfig({
+      sound: false, language: 'zh', enabled: true, idleMinutes: 0, donePolicy: 'always',
+    });
+    if (mac) await sleep(40);
+    const cur = { running: true, displayTitle: '当前会话', retainedBy: { mainView: 1 } };
+    host.setList({ ids: ['s1'], byId: { s1: cur }, phase: 'ready' });
+    host.notifyList();
+    host.setStatus(new Map([['s1', statusRow(null, { running: true })]]));
+    host.notifyStatus();
+    host.setFace({ sessionId: 's1', running: true, nodes });
+    host.notifyFace();
+    events.length = 0;
+    host.setFace({ sessionId: 's1', running: false, nodes });
+    host.notifyFace();
+    await sleep(40);
+    const done = events.filter((e) => e.kind === 'done');
+    for (const c of [...host.cleanups]) c();
+    return { done, snippetCalls };
+  }
+
+  const ok = await finishCase({
+    response: { ok: true, status: 200, json: () => Promise.resolve({ ok: true, text: '来自宿主的回复摘要' }) },
+  });
+  assert(ok.done.length === 1, 'the completion still alerts once, got ' + JSON.stringify(ok.done));
+  assert(ok.done[0].body === '当前会话\n来自宿主的回复摘要',
+    'the host reply becomes the second body line, got ' + JSON.stringify(ok.done[0].body));
+  assert(ok.snippetCalls.length === 1 && ok.snippetCalls[0].opts.method === 'POST',
+    'the page POSTs to the snippet route once, got ' + JSON.stringify(ok.snippetCalls));
+  assert(ok.snippetCalls[0].opts.body === JSON.stringify({ sessionId: 's1' }),
+    'the snippet request names the alerted session, got ' + ok.snippetCalls[0].opts.body);
+  assert(String((ok.snippetCalls[0].opts.headers || {})['content-type']).indexOf('application/json') === 0,
+    'the snippet request is JSON');
+
+  const refused = await finishCase({
+    response: { ok: false, status: 503, json: () => Promise.resolve({ ok: false }) },
+  });
+  assert(refused.done.length === 1 && refused.done[0].body === '当前会话',
+    'a non-OK snippet response falls back to the label only, got ' + JSON.stringify(refused.done));
+  assert(refused.snippetCalls.length === 1, 'the fallback still asked the route once');
+
+  const offline = await finishCase({ response: () => Promise.reject(new Error('offline')) });
+  assert(offline.done.length === 1 && offline.done[0].body === '当前会话',
+    'a rejected snippet request falls back to the label only, got ' + JSON.stringify(offline.done));
+
+  const empty = await finishCase({
+    response: { ok: true, status: 200, json: () => Promise.resolve({ ok: true, text: '' }) },
+  });
+  assert(empty.done.length === 1 && empty.done[0].body === '当前会话',
+    'an empty snippet falls back to the label only, got ' + JSON.stringify(empty.done));
+
+  const snapshot = await finishCase({
+    response: { ok: true, status: 200, json: () => Promise.resolve({ ok: true, text: '不应使用' }) },
+    nodes: [{ kind: 'assistant', blocks: [{ kind: 'text', text: '来自快照的摘要' }] }],
+  });
+  assert(snapshot.done.length === 1 && snapshot.done[0].body === '当前会话\n来自快照的摘要',
+    'a snippet the snapshot still carries wins without a route call, got ' + JSON.stringify(snapshot.done));
+  assert(snapshot.snippetCalls.length === 0,
+    'the snippet route is not called when the snapshot already has the reply');
+
+  const mac = await finishCase({
+    response: { ok: true, status: 200, json: () => Promise.resolve({ ok: true, text: '不应使用' }) },
+    mac: true,
+  });
+  assert(mac.done.length === 1 && mac.done[0].body === '当前会话',
+    'macOS native filling leaves the caption to the host helper, got ' + JSON.stringify(mac.done));
+  assert(mac.snippetCalls.length === 0, 'the macOS page does not call the snippet route');
+  console.log('reply-snippet route OK: host caption appended, failures and macOS fall back, snapshot still wins');
+}
+
 (async () => {
   await legacyHost();
   await currentHost();
   await modernHost();
   await splitStatusHost();
+  await splitStatusHost("uiSession:sessionStatus");
   await splitStatusProxyChurnHost();
   await currentSessionTitle();
   await subagentSessions();
   await completionUnreadChannel();
   await dockBadgeChannel();
   await dockBadgeHostFailures();
+  await dockBadgeWhileAway();
   await goalRoundsSilent();
+  pendingPanelUi();
   await quickActionsHost();
   await desktopRaiseChannel();
   await macNativeClickPoll();
@@ -6048,6 +6505,7 @@ await macHelperDiagnostics();
   settingsAlertSetup();
   corruptStoredConfig();
   deniedPermissionFeedback();
+  await winApprovalTestFeedback();
   await swRefusalFeedback();
   storageFailureFeedback();
   permissionReask();
@@ -6064,6 +6522,7 @@ await macHelperDiagnostics();
   mutedSessionsUi();
   await panelCoversConversation();
   await approvalBodyWhenButtonsImpossible();
+  await doneReplySnippetRoute();
   console.log('\nALL SMOKE TESTS PASSED ✔');
   // Exit explicitly: marker-release timers stay armed on purpose (they mirror
   // browser behaviour) and would otherwise hold the loop open.

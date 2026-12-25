@@ -247,7 +247,7 @@ async function main() {
   // desktop shell — so the plugin has to reach the nested service through
   // ctx.get(), not through `uiSession.sessionStatus`.
   class FakeUiSessionNested extends Service {
-    constructor(ctx) {
+    constructor(ctx, statusServiceName = 'uiSession.sessionStatus') {
       super(ctx, 'uiSession');
       this.legacySnapshot = new Map();
       this.legacyListeners = new Set();
@@ -256,7 +256,7 @@ async function main() {
         subscribe: (fn) => { this.legacyListeners.add(fn); return () => this.legacyListeners.delete(fn); },
       };
       // A nested service: cordis keys the reflector store by its full name.
-      const status = new Service(ctx, 'uiSession.sessionStatus');
+      const status = new Service(ctx, statusServiceName);
       status.snapshot = new Map();
       status.listeners = new Set();
       status.getSnapshot = () => status.snapshot;
@@ -282,7 +282,7 @@ async function main() {
   // mode: 'pendingInteractions' (0.1.2-0.1.5) | 'status' (0.1.6-0.2.x) |
   // 'nested' (0.3.0+, nested uiSession.sessionStatus service) |
   // 'guarded' (0.2.x scoped proxy, nested read refused) | 'legacy'.
-  async function runHost({ mode, withNotification }) {
+  async function runHost({ mode, withNotification, statusServiceName }) {
     const b = bootBundle({ withNotification });
     const controller = makeController({ withOpen: mode !== 'status' });
     const root = new Context();
@@ -304,7 +304,7 @@ async function main() {
         }
         if (mode === 'guarded') uiService = new FakeUiSessionGuarded(ctx);
         if (mode === 'nested') {
-          uiService = new FakeUiSessionNested(ctx);
+          uiService = new FakeUiSessionNested(ctx, statusServiceName);
           ctx.provide('uiWorkspace', { openSession: (id) => { controller.opened.push(id); } });
         }
       },
@@ -554,10 +554,23 @@ async function main() {
     console.log('completionUnread latch + release OK');
   }
 
-  // ── 0.3.0+ host (nested uiSession.sessionStatus service) ─────────────
-  console.log('\n— real cordis host WITH the nested uiSession.sessionStatus service (0.3.0+) —');
-  {
-    const h = await runHost({ mode: 'nested', withNotification: true });
+  const supportsColonService = (() => {
+    const root = new Context();
+    try {
+      root.provide('probe:child', { marker: 1 });
+      return root.get('probe:child')?.marker === 1;
+    } catch { return false; }
+  })();
+
+  // DSH 0.3 uses a dotted service name, 0.4 uses a colon (#99, #100).
+  for (const statusServiceName of ['uiSession.sessionStatus', 'uiSession:sessionStatus']) {
+    // Only newer cordis supports the colon-delimited service name.
+    if (statusServiceName.includes(':') && !supportsColonService) {
+      console.log('SKIP: installed cordis does not support ' + statusServiceName);
+      continue;
+    }
+    console.log('\n— real cordis host WITH ' + statusServiceName + ' —');
+    const h = await runHost({ mode: 'nested', withNotification: true, statusServiceName });
     const dbg = h.win.__dshNotifyMe.debug();
     assert(dbg.uiSession === 'bound',
       'plugin must bind the nested status store (debug: ' + JSON.stringify(dbg) + ')');
@@ -565,7 +578,7 @@ async function main() {
       'debug must report sessionStatus for the nested service, got ' + dbg.uiSessionSource);
     assert(h.uiService.legacyListeners.size === 0,
       'the legacy pendingInteractions map must stay unused when the nested store exists');
-    console.log('watcher bound OK to the nested uiSession.sessionStatus service');
+    console.log('watcher bound OK to ' + statusServiceName);
 
     h.controller.setList({
       ids: ['s1'], byId: {

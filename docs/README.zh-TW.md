@@ -15,7 +15,7 @@
 [![test](https://github.com/chromoany/dsh-notify-me/actions/workflows/test.yml/badge.svg)](https://github.com/chromoany/dsh-notify-me/actions/workflows/test.yml)
 [![DSH Web and Desktop](https://img.shields.io/badge/DSH-Web%20%7C%20Desktop-blue?style=flat-square)](#安裝)
 [![Package size](https://img.shields.io/npm/unpacked-size/dsh-notify-me?style=flat-square&label=package%20size)](https://www.npmjs.com/package/dsh-notify-me)
-[![DSH Compatibility](https://img.shields.io/badge/DSH-%E5%B7%B2%E9%81%A9%E9%85%8D%200.3.0--rc.1%20%2F%200.2.2--rc.5-6366f1.svg?style=flat-square)](#相容性)
+[![DSH Compatibility](https://img.shields.io/badge/DSH-%E5%B7%B2%E9%81%A9%E9%85%8D%200.4.0--alpha.1%20Web%20%2F%200.3.0--rc.1-6366f1.svg?style=flat-square)](#相容性)
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 </div>
@@ -29,6 +29,7 @@ DSH Web / Desktop 的通知插件，讓你敢不開完整存取，也不必一�
 - **人走開但視窗沒走**：視窗留在最前台、人卻離開座位，超過 3 分鐘沒有輸入也算離開，該提醒的照常提醒；收到的那條通知不會在你回來之前自己消失，一回到頁面（點工作列、Alt+Tab、點通知都算）就收起（想讓它在回到頁面後繼續留著，開啟「回到頁面也保留提醒」）。
 - **離開電腦時**：可選轉發到 Discord、Bark、Gotify、飛書群機器人、Server酱、WxPusher、Telegram 或自己的 Webhook。
 - **不用盯著側欄**：工作列 / Dock 圖示帶角標，顯示還有幾個對話在等你（預設開）；開啟對話、答掉等待或把它靜音，數字就自己降下去，平台沒有角標介面時不畫。
+- **找到是誰在等你**：側欄的「待處理」頁把有待答請求或回覆完成但未讀的對話列在一起，標出是待核准、方案待確認、待回答還是回覆已完成，以及它所屬的工作區；點一列或「開啟下一個」就回到對應對話，靜音對話不會出現。
 - **連頁面都關掉時**：可選讓宿主行程兜底——頁面不在時宿主繼續把「需要你操作」「回覆完成」推到你的閘道；也可以只開同源中繼，讓頁面夠到要認證的閘道。兩項預設關，設定寫在 profile 的 patch 層（見[頁面關閉後：宿主側兜底與同源中繼](#頁面關閉後宿主側兜底與同源中繼)）。
 
 ## 效果預覽
@@ -46,13 +47,13 @@ DSH Web / Desktop 的通知插件，讓你敢不開完整存取，也不必一�
 
 </details>
 
-> **macOS 桌面端（DSH Desktop）** 的系統通知由宿主拉起的小助手 `DSH Notify.app` 發出。npm 包已自帶編好的通用版（Apple Silicon 與 Intel 通用），不用自己編譯，安裝後在系統設定裡允許它發通知即可（見 [macOS 桌面端怎麼發系統通知](#macos-桌面端怎麼發系統通知)）。
+> **macOS 桌面端（DSH Desktop）** 的系統通知由宿主拉起的小助手 `DSH Notify.app` 發出。npm 包已自帶編好的通用版（Apple Silicon 與 Intel 通用），不用自己編譯，若系統設定中有 DSH Notify 項目，可在其中允許通知；若系統直接拒絕授權且無項目，請參見下方已知限制（見 [macOS 桌面端怎麼發系統通知](#macos-桌面端怎麼發系統通知)）。
 
 > 頁面或桌面應用需保持執行（後台 / 最小化可以）；系統通知需要通知權限。核准按鈕在 Web 與 Windows 桌面端（Windows 11 / 10）可用，macOS 桌面端與沒有 Service Worker 的頁面點通知回對話裡裁決（見[提醒渠道](#提醒渠道)）。開啟宿主側兜底後，頁面關閉仍能收到外部推送——本地通知與核准按鈕仍要頁面在。
 
 ## 安裝
 
-需要 DSH `0.2.0-rc.1` 至 `0.4.0` 之前的宿主（建議下限；`peerDependencies` 實際還接受更早的 0.1.x，完整區間見 `package.json`；逐版實測到 `0.3.0-rc.1`，見[相容性](#相容性)）。用命令列裝需要 Node 18 及以上；0.3.0 宿主的命令列另有更高的 Node 要求（`^24.22.3 || >=26.13.1`），以宿主的 `engines` 為準。
+建議使用 DSH `0.2.0-rc.1` 以上版本。DSH `0.4.0-alpha.1` 需要外掛 `1.28.17` 或更新版本。完整範圍見 `package.json` 的 `peerDependencies`，實測版本見[相容性](#相容性)。外掛要求 Node 18 以上，DSH 0.3.0 和 0.4.0-alpha.1 的命令列要求 `^24.22.3 || >=26.13.1`。
 
 ### DSH Web
 
@@ -153,9 +154,9 @@ dsh-notify-me 把「監督」和「守在螢幕前」解耦：只在真的出現
 <details>
 <summary>展開各開關的邊界條件</summary>
 
-- **後台的判定**：切到別的應用、被別的視窗蓋住、最小化都算；視窗一直留在前台但 3 分鐘沒有任何鍵鼠輸入同樣算，`idleMinutes: 0` 退回只看視窗。
+- **後台的判定**：切到別的應用、被別的視窗蓋住、最小化都算；視窗一直留在前台但 3 分鐘沒有任何鍵鼠輸入同樣算，`idleMinutes: 0` 退回只看視窗。視窗在前台且你在操作頁面時（包括開啟外掛頁面或右側面板）不算後台。
 - **「目前對話不彈通知」何時補發**：視窗轉到後台或閒置超時後照常提醒；若你已處理掉就作廢。
-- **「回覆完成」四檔**：「僅後台」＝不在看頁面才提醒；「僅目前對話靜默」＝螢幕上那條靜默、別的對話照常提醒，多開對話時有用；「總是提醒」＝從不靜默；「從不提醒」＝永遠不彈「回覆完成」，「需要你」的提醒不受影響。舊設定裡的「視窗在前台時也提醒『回覆完成』」開關自動遷移到這一項。
+- **「回覆完成」四檔**：「僅後台」＝不在看頁面才提醒，只看視窗是否在前台、頁面是否可見/閒置，不區分螢幕裡顯示的是對話還是面板；「僅目前對話靜默」＝螢幕上那條靜默、別的對話照常提醒，多開對話時有用；「總是提醒」＝從不靜默；「從不提醒」＝永遠不彈「回覆完成」，「需要你」的提醒不受影響。舊設定裡的「視窗在前台時也提醒『回覆完成』」開關自動遷移到這一項。
 - **Goal 還在跑的時候不報「回覆完成」**：連續 Goal 的每一輪在宿主看來都是普通的一輪結束，但它只是中間步驟，下一輪馬上接著跑。這類輪次現在不提醒，等 Goal 真的停下（完成、暫停、阻塞）才報最後一條；取不到 Goal 狀態時（更老的宿主）照舊提醒。
 - **「離開時保留」**：你人在頁面前時，普通通知幾秒後自己收；人不在時收到的那條留在通知中心等你回來。回到頁面（點工作列、Alt+Tab、點通知、還原最小化的視窗都算）就立刻收起，三種設定都不影響這一條——不看通知中心，也不會被遺留通知擋著。**開啟「回到頁面也保留提醒」後，回到頁面這一條也不再收起**，通知留到你點掉或點「關閉」，系統通知樣式設成「持續」時會一直掛在螢幕上。帶「同意 / 拒絕」的通知不設自動撤回，留到你點按鈕、回頁面把請求答掉、或被新請求頂替為止（僅 Web 端的 Service Worker 通知如此）；macOS 桌面端畫不出按鈕的核准通知按 12 秒收，Windows 桌面端帶按鈕的原生核准 Toast 則不再自動收——它用 `scenario="reminder"` 送出，Windows 不會幾秒後把它折進操作中心，一直留到你作答、在別的客戶端把同一請求答掉、或回到頁面時由 `withdrawToasts()` 收（[#53](https://github.com/chromoany/dsh-notify-me/issues/53)）。宿主發出的原生通知（Windows 原生 Toast、macOS 通知中心）同樣歸這套記賬管：人不在時同樣不撤，回到頁面同樣收起（該開關開啟時也保留），「總是關閉 / 從不關閉」也管得到它們。
 - **點選通知的兜底**：桌面端抬不起來時只切對話，原因記在 `debug().raiseLast` 裡；關掉這一項後點通知不做任何事。
@@ -233,7 +234,7 @@ dsh-notify-me 把「監督」和「守在螢幕前」解耦：只在真的出現
 
 ## 頁面關閉後：宿主側兜底與同源中繼
 
-這兩塊能力住在宿主行程裡（`lib/host-fallback.js`、`lib/relay.js`，都是包內的可選模組），預設關：沒有設定時宿主不訂閱任何對話事件，也不掛這兩個模組的路由，只留抬窗、通知圖示與頁面橋三條固定路由（橋關閉時只回無正文的 204），提醒與去重行為不變。它們的設定寫在 profile 的 patch 層，不在設定頁裡——它們讓宿主替頁面幹活，不是瀏覽器偏好；設定頁只如實顯示探測到的狀態。
+這兩塊能力住在宿主行程裡（`lib/host-fallback.js`、`lib/relay.js`，都是包內的可選模組），預設關：沒有設定時宿主不訂閱任何對話事件，也不掛這兩個模組的路由，只留抬窗、回覆摘要、通知圖示與頁面橋四條固定路由（橋關閉時只回無正文的 204），提醒與去重行為不變。它們的設定寫在 profile 的 patch 層，不在設定頁裡——它們讓宿主替頁面幹活，不是瀏覽器偏好；設定頁只如實顯示探測到的狀態。
 
 <details>
 <summary>宿主側兜底：頁面關閉後由宿主接著推</summary>
@@ -365,6 +366,8 @@ YAML 的單引號裡模板原樣保留；頁面設定裡把「自定義 Webhook�
 
 ## 相容性
 
+在 DSH `0.4.0-alpha.1` Web 上實測了外掛 `1.28.17`。對話狀態訂閱正常，側欄「待處理」能開啟，設定裡的「啟用提醒」可以關閉再開啟。桌面端原生通知尚未實測。
+
 已逐版實測在 `0.1.1-rc.2` 到 `0.2.2-rc.5` 以及 `0.3.0-alpha.1` / `0.3.0-rc.1` 上真正啟用，含 npm `next` 渠道的 `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5`（判定標準：插件條目進啟動頁 `__DSH_BOOT__`、執行時服務依賴 `sessions` / `locale` / `slots` 解析通過、`/plugins/??dsh-notify-me/client.js` 返回含新程式碼的構建、設定裡出現「通知提醒」區段）。`0.2.2-rc.3` 這版在隔離宿主裡除了上述四條，還實測了設定區段渲染與「啟用提醒」開關往返、四條宿主路由的掛載，宿主日誌零告警；桌面端另有 [#41](https://github.com/chromoany/dsh-notify-me/issues/41) 的報告人在同一版本上驗過原生 Toast 與抬窗（1.21.3 只加了 Windows 10 的 build 判定，沒有碰宿主 API）。2026-11-19 又對當時的 `latest` `0.2.2-rc.5` 與前一版 `0.2.2-rc.4` 各跑了一輪隔離驗證：兩版都是 76 個啟動條目、插件在 index 65，清單 `dsh.client.inject` 自 1.21.6 起為空、載入器不再把別的插件包目前置條件（[#44](https://github.com/chromoany/dsh-notify-me/issues/44)），無頭 Edge 載入帶 token 的真實頁面後 `apply` 正常執行（`debug()` 報 `version: 1.21.5`、`uiSession: bound`，控制台零報錯；改完 #44 之後又在 `0.2.2-rc.5` 上用 1.21.6 複測一輪，同樣 `apply`、`uiSession: bound`、`hostEnv: web`），宿主側十項 API / 槽位與核准契約 `allowed-once` 全在，九套件 `npm test` 在宿主自帶的 cordis 4.1.0 上也全過。`0.3.0` 代際在 2026-12-12 / 13 補跑了隔離驗證（`0.3.0-alpha.1`、`0.3.0-rc.1` 各一套獨立 `DSH_HOME` 與 profile）：兩版都是 94 個啟動條目、插件在 index 80，`/plugins/??dsh-notify-me/client.js&rev=…` 返 200（alpha.1 363,369 B / rc.1 364,181 B），無頭 Edge 載入帶 token 的真實頁面後 `apply` 正常執行，`debug()` 報 `uiSession: bound`、`uiSessionSource: sessionStatus`、`hostEnvDetected: web`，四條宿主路由按既有形狀應答（Web 上 `focus-window` 200，其餘按方法與開關回 405 / 404）。設定分區這條在 0.3.0 上沒能重現——`0.3.0-rc.1` 未登入時頁面沒有「設定」入口，alpha.1 停在「選擇工作區」引導頁——改由 `npm test` 裡新增的 0.3.0 形狀用例覆蓋。0.3.0 起宿主把 `peerDependencies` 當硬門控、按 `includePrerelease` 語意解釋，範圍裡因此顯式寫了 `>=0.3.0-0 <0.4.0-0`；`ui-session` 把 `sessionStatus` 挪進 `dsh-client-ui-session-status` 新包（服務名不變），插件漏讀時只靜默退源，1.28.11 修掉了。逐版適配記錄、宿主代際的形狀差異與三個會靜默失效的坑，見 **[compatibility.md](compatibility.md)（簡體）**。
 
 ## 控制台進階設定
@@ -381,7 +384,7 @@ YAML 的單引號裡模板原樣保留；頁面設定裡把「自定義 Webhook�
 提醒核心按宿主代際取源（對照表見 [compatibility.md](compatibility.md)），目前對話一律來自客戶端 `sessions` 服務：
 
 - **目前對話** `SessionSnapshot`：`running` true→false = 回覆完成；
-- **待辦互動**：`uiSession` 的 `sessionStatus`（`≥ 0.1.6`，逐對話 `pendingInteraction`；`0.3.0` 起這張表改由 `dsh-client-ui-session-status` 提供，服務名不變）或 `pendingInteractions`（`0.1.2 .. 0.1.5`）出現新 key = 模型在等你，容器裡帶上核准工具名 / 理由、提問文本；舊宿主回落到控制器快照的 `pending[]`；
+- **待辦互動**：`uiSession` 的 `sessionStatus`（`≥ 0.1.6`，逐對話 `pendingInteraction`；`0.3.0` 起這張表改由 `dsh-client-ui-session-status` 提供，`0.4.0-alpha.1` 使用 `uiSession:sessionStatus`）或 `pendingInteractions`（`0.1.2 .. 0.1.5`）出現新 key = 模型在等你，容器裡帶上核准工具名 / 理由、提問文本；舊宿主回落到控制器快照的 `pending[]`；
 - **其它已列對話**摘要：`running` true→false（或舊宿主的 `completed` 邊沿）= 後台工作提醒。宿主的「完成未讀」級別標誌負責補漏與標題標記：`≥ 0.1.6` 用 `sessionStatus` 行的 `completionUnread`（後台對話完成即點亮、開啟該對話/再次開跑/對話消失即清零），舊宿主用列表行的 `completed` 提醒位（選中對話即清零）；頁面沒看見的完成邊沿（插件熱過載中途、快照合併跳變）由此補報一次，邊沿與級別標誌同來時按短時間窗合併，只響一聲。
 - **子代理對話**：列表行帶 `origin: 'subagent'`（並有 `parentId`）的**後台**對話預設靜音；你正開啟著的那個子代理對話不算靜音物件，它的提醒走目前對話的常規規則（頁面可見時預設只留標題標記、轉後台補發），切進來時積壓的等待同樣補上，切走後重新靜音。只有 `parentId`、沒有 `origin` 的分支（fork）對話屬於你自己的對話，始終照常提醒。
 
@@ -421,7 +424,7 @@ Windows 的啟用順序是實的：已經在前台就什麼都不做（最常見
 
 那個頭只是「這是頁面發來的」標記，不是防線——DNS rebinding 的惡意頁對目標位址而言是同源的，能帶任意自定義頭、也不觸發預檢。真正的閘門是三層：對端位址必須是 loopback，或恰好是監聽器自己繫結的那個 IP；`Host` 必須是 loopback 名（`127.0.0.1` / `localhost` / `[::1]`，可帶埠）或同一個繫結位址，因為殼轉發時 `host` 已被刪掉、由 fetch 按它撥號的 URL 重填，而 rebinding 的頁面 Host 仍是攻擊者域名；帶了 `Origin` 就必須和 `Host` 同源。任一條不符回 `403`，`reason` 分別是 `bad-remote` / `bad-host` / `cross-origin`。`GET` 只回 `{ok, route, enabled, desktop, platform}`，裝完可以先用瀏覽器開啟確認路由在不在。400 毫秒內的重複呼叫合併成一次，指令碼超過 8 秒沒回話就 kill 掉按失敗處理。
 
-這七條宿主路由（focus、macOS 通知、Windows Toast、頁面橋接、host-fallback 健康探針、同源中繼、通知圖示）現在還共用一層 DSH 准入：宿主若提供 `connection` 服務，handler 會先調 `connection.requestRejection(req)`——DSH 自己的路由也走這裡，包含 Host / Origin 圍欄和瀏覽器登入態校驗；它返回 401 / 403 就原樣轉發（`reason` 為 `unauthenticated` / `untrusted`），通過後才輪到上面這套插件自己的閘門。唯一的例外是頁面橋接關閉時的那條狀態探測：沒有狀態體可保護，`GET` / `HEAD` 的 `204`（以及 `POST` 的 `404`）在准入與插件閘門之前就答完。宿主沒有這個服務（舊版 DSH、純 Node、離線測試）時跳過前者、退回插件閘門，行為與之前相同。這一層收在 `lib/page-bridge.js` 的 `guardRequest()` 裡。
+這八條宿主路由（focus、回覆摘要、macOS 通知、Windows Toast、頁面橋接、host-fallback 健康探針、同源中繼、通知圖示）現在還共用一層 DSH 准入：宿主若提供 `connection` 服務，handler 會先調 `connection.requestRejection(req)`——DSH 自己的路由也走這裡，包含 Host / Origin 圍欄和瀏覽器登入態校驗；它返回 401 / 403 就原樣轉發（`reason` 為 `unauthenticated` / `untrusted`），通過後才輪到上面這套插件自己的閘門。唯一的例外是頁面橋接關閉時的那條狀態探測：沒有狀態體可保護，`GET` / `HEAD` 的 `204`（以及 `POST` 的 `404`）在准入與插件閘門之前就答完。宿主沒有這個服務（舊版 DSH、純 Node、離線測試）時跳過前者、退回插件閘門，行為與之前相同。這一層收在 `lib/page-bridge.js` 的 `guardRequest()` 裡。
 
 抬不起來的幾種場合與[已知限制](#已知限制)裡列的一致（提權視窗、另一虛擬桌面、前台被反覆搶走），一律如實回 `202`、對話照常切。`SW_HIDE` 到系統匣的隱藏主窗原來直接回 `202`，1.21.0 起先 `SW_SHOW` 再走同一套啟用步驟（[#40](https://github.com/chromoany/dsh-notify-me/issues/40)）。
 
@@ -434,7 +437,8 @@ Windows 的啟用順序是實的：已經在前台就什麼都不做（最常見
 <details>
 <summary>展開一次性準備、點擊回跳、標題拆分與拒絕規則</summary>
 
-- **一次性準備**：npm 包自帶編好的 `macos/DSH Notify.app`（`arm64` + `x86_64` 通用二進位檔，隨包發布），不需要 Xcode Command Line Tools，也不用手動編譯。想自己重建或這份目錄被刪了，可執行 `bash macos/build.sh`（需要 Xcode Command Line Tools，幾秒鐘）重編；npm 更新會用隨包版本覆蓋本地自建版本。首次彈通知時系統會問一次，去「系統設定 → 通知 → DSH Notify」裡允許；點成「不允許」不會有第二次彈窗，只能回那裡手動打開。編譯晚於 DSH 啟動也不要緊：宿主每次探測都會重新看一眼助手，第一次發現它時還會補一次 LaunchServices 註冊（點了通知要回到對話，靠的就是這條註冊），不用重啟宿主。
+- **一次性準備**：npm 包自帶編好的 `macos/DSH Notify.app`（`arm64` + `x86_64` 通用二進位檔，隨包發布），不需要 Xcode Command Line Tools，也不用手動編譯。想自己重建或這份目錄被刪了，可執行 `bash macos/build.sh`（需要 Xcode Command Line Tools，幾秒鐘）重編；npm 更新會用隨包版本覆蓋本地自建版本。通常首次請求通知授權時系統會詢問；如果拒絕過，可在「系統設定 → 通知 → DSH Notify」裡開啟（前提是該項目存在）。編譯晚於 DSH 啟動也不要緊：宿主每次探測都會重新看一眼助手，第一次發現它時還會補一次 LaunchServices 註冊（點了通知要回到對話，靠的就是這條註冊），不用重啟宿主。
+- **授權被系統直接拒絕（[#96](https://github.com/chromoany/dsh-notify-me/issues/96)）**：有 macOS 27.2.1 使用者回報，隨包 ad-hoc 簽名的助手直接執行也回傳 `ERROR=not-authorized`，且系統通知設定中沒有 DSH Notify 項目。此時無法靠開啟通知開關解決；原因尚待確認。暫時可使用頁面提示音、標題標記或已設定的外部推送，無需關閉系統安全功能。
 - **走哪條路是自動的**：宿主只在「macOS + 桌面殼（Electron 二進位檔）+ 助手已編譯」三個條件都滿足時註冊這條路由；任一不滿足，`GET` 探測報 `enabled: false`，頁面繼續用自己原來的通知，行為與改動前一致。`dsh web`（瀏覽器）永遠走不到這條路由。
 - **點通知回到對應對話**：小助手把對話 id 寫進臨時目錄的 `dsh-notify-me-click.json` 並開啟 `dsh://open` 抬窗；頁面重新獲得焦點時 `GET` 一次取走這個 id、切到對應對話，取走後即清掉，不會重複跳轉。DSH 本來就處於前台時 `dsh://open` 不產生新的啟用，頁面收不到 `focus`，所以通知掛出後、頁面在前台時還會每秒探測一次宿主（最多 120 秒），點選後 1 秒內完成切換，讀到點選即停；視窗不在前台時不輪詢。`autoFocus` 關掉時只抬窗不切對話。
 - **提示音**：設定裡選「系統通知音」時交給 macOS，其餘音效模式仍由頁面自己合成，不會兩聲疊在一起。
@@ -497,7 +501,7 @@ Windows 的啟用順序是實的：已經在前台就什麼都不做（最常見
 
 **提醒內容與時機**
 
-- `≥ 0.1.6`（含 `0.2.0-rc.2`、`0.2.1-rc.2`）的宿主快照不再提供 `nodes`，所以頁面側拿不到回覆摘要；這類提醒的正文改由主機從 `ctx.sessionQuery` 讀對話日誌補上（最後一條 assistant 訊息開頭 80 字元）。若該宿主沒有 `sessionQuery` 服務，正文留空，提醒仍照常觸發。
+- `≥ 0.1.6`（含 `0.2.0-rc.2`、`0.2.1-rc.2`）的宿主快照不再提供 `nodes`。完成提醒缺摘要時，頁面透過同源 `POST /__dsh-notify-me/reply-snippet` 請宿主從 `ctx.sessionQuery` 讀對話日誌，取最後一條 assistant 訊息開頭 80 字元（壓成一行），Windows 原生 Toast 與頁面通知都用這條摘要；macOS 桌面小幫手與中繼仍由宿主在傳送前補。路由與其他宿主路由共用本機閘門，只收 `POST`，請求體上限 16 KiB；宿主沒有 `sessionQuery`、讀日誌失敗或路由不可用時返回空文本，正文只剩對話名，提醒照常觸發。
 - 標題標記由宿主與插件共同寫 `document.title`：宿主重算標題時標記可能被覆蓋，直到下一次提醒事件重新寫成。
 - 「目前對話不彈通知」按「視窗是否在前台」判定：被別的應用蓋住、切到別的應用、最小化都算後台；回到前台或重新有鍵鼠輸入後恢復靜默。
 - 按對話靜音的標記注在宿主的 `sidebar.session.row.leading` 槽位，而宿主在「這條對話有執行狀態」時用狀態點佔著這個位置，標記就不渲染——正在跑的後台任務看不到劃掉的鈴鐺，停下後自動回來；靜音本身不受影響。
@@ -579,6 +583,12 @@ npm pack --dry-run               # 預覽釋出包
 <a href="https://github.com/YiWanZhouer"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/YiWanZhouer.png" width="40" height="40" alt="@YiWanZhouer" title="YiWanZhouer"></a>
 <a href="https://github.com/IronManCantFix"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/IronManCantFix.png" width="40" height="40" alt="@IronManCantFix" title="IronManCantFix"></a>
 <a href="https://github.com/xdedss"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/xdedss.png" width="40" height="40" alt="@xdedss" title="xdedss"></a>
+<a href="https://github.com/ttxs69"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/ttxs69.png" width="40" height="40" alt="@ttxs69" title="ttxs69"></a>
+<a href="https://github.com/JackyIsJacky"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/JackyIsJacky.png" width="40" height="40" alt="@JackyIsJacky" title="JackyIsJacky"></a>
+<a href="https://github.com/magirisyang"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/magirisyang.png" width="40" height="40" alt="@magirisyang" title="magirisyang"></a>
+<a href="https://github.com/DevilSpiderX"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/DevilSpiderX.png" width="40" height="40" alt="@DevilSpiderX" title="DevilSpiderX"></a>
+<a href="https://github.com/joyatcloudfall"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/joyatcloudfall.png" width="40" height="40" alt="@joyatcloudfall" title="joyatcloudfall"></a>
+<a href="https://github.com/sryimnoob123"><img src="https://raw.githubusercontent.com/chromoany/dsh-notify-me/main/docs/contributors/sryimnoob123.png" width="40" height="40" alt="@sryimnoob123" title="sryimnoob123"></a>
 
 <details>
 <summary>展開</summary>
@@ -642,6 +652,13 @@ npm pack --dry-run               # 預覽釋出包
 | [@YiWanZhouer](https://github.com/YiWanZhouer) | [#87](https://github.com/chromoany/dsh-notify-me/pull/87)：與維護者同向的 `ctx.get("uiSession.sessionStatus")` 修復、`0.3.0-rc.1` 隔離實測，以及真實 cordis 下巢狀服務的端到端用例（1.28.11 收編該用例，致謝） |
 | [@IronManCantFix](https://github.com/IronManCantFix) | [#88](https://github.com/chromoany/dsh-notify-me/issues/88)：macOS 是否必須自行編譯 App 的疑問，促成預編譯通用助手隨 npm 套件分發（1.28.12） |
 | [@xdedss](https://github.com/xdedss) | [#89](https://github.com/chromoany/dsh-notify-me/issues/89)：「回覆完成」提醒新增「從不提醒」選項的提案（1.28.13） |
+| [@ttxs69](https://github.com/ttxs69) | [#92](https://github.com/chromoany/dsh-notify-me/pull/92)：自架 Bark 服務沒有 CORS / OPTIONS 路由、不讀原始 JSON 請求體導致降級提醒送不出的定位，以及把不透明回退改成表單的補丁 |
+| [@JackyIsJacky](https://github.com/JackyIsJacky) | [#93](https://github.com/chromoany/dsh-notify-me/issues/93)：多工作區下想知道具體是誰在等你的訴求，促成側欄「待處理」清單頁 |
+| [@magirisyang](https://github.com/magirisyang) | [#94](https://github.com/chromoany/dsh-notify-me/issues/94) / [#95](https://github.com/chromoany/dsh-notify-me/pull/95)：Windows 桌面端目前對話在失焦 / 最小化後不計入工作列角標的報障，以及依焦點、可見性與閒置狀態重新計算角標的補丁 |
+| [@DevilSpiderX](https://github.com/DevilSpiderX) | [#97](https://github.com/chromoany/dsh-notify-me/issues/97)：回報設定頁的訊息範本只能單行輸入，建議改為獨佔一列的多行編輯框並保留推播換行 |
+| [@joyatcloudfall](https://github.com/joyatcloudfall) | [#96](https://github.com/chromoany/dsh-notify-me/issues/96)：回報 macOS 27.2.1 原生助手授權錯誤，附直接呼叫及系統日誌 |
+| [@sryimnoob123](https://github.com/sryimnoob123) | [#99](https://github.com/chromoany/dsh-notify-me/issues/99)：回報 DSH 0.4.0-alpha.1 的 peer 版本閘門問題 |
+| [@immofon](https://github.com/immofon) | [#100](https://github.com/chromoany/dsh-notify-me/issues/100)：提出支援 DSH `0.4.0-alpha.1` 的需求（1.28.17） |
 
 </details>
 
